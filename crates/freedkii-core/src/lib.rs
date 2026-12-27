@@ -20302,6 +20302,476 @@ fn kind_room_job_context_for(
     }
 }
 
+/// Headless context for the Prison tail `73`..`79` and Casino states
+/// `8e`..`96`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindRoomStateContext {
+    /// Tile-kind and room lookup tests passed.
+    pub tile_kind_ok: bool,
+    /// `0x44e4c0` found the owning room.
+    pub room_member: bool,
+    /// Target room thing or class-2 thing.
+    pub target: Option<KindRecoveryTarget>,
+    /// `0x48c770`/permission rolls accepted.
+    pub roll_ok: bool,
+    /// Prison layer timer is due.
+    pub timer_due: bool,
+    /// Heal scale and cap from `+0x692`/`+0x694`.
+    pub heal_scale: i32,
+    /// Heal cap for handler `76`.
+    pub heal_cap: i32,
+    /// Scaled owner timer `[owner+0x66d]` used by `73`/`76`.
+    pub owner_timer: u32,
+    /// Level-limit gate from `[0x6dd9fe]`/`[0x6dd9a5]`.
+    pub level_limit_ok: bool,
+    /// Persistent scratch word `brain+0x4f5` is zero.
+    pub scratch_zero: bool,
+    /// Neighbour cell for `88` is non-zero.
+    pub neighbour_nonzero: bool,
+    /// Handler `79` uses the `0x6c` flag instead of `0x68`.
+    pub point_mode_a: bool,
+    /// Handler `79` creature tile matches the room points.
+    pub tile_matches_room_points: bool,
+    /// First and second room points from `0x4d8380`.
+    pub room_point_a: Option<(i32, i32)>,
+    /// Second room point from `0x4d8380`.
+    pub room_point_b: Option<(i32, i32)>,
+    /// `[room+0x41]` is non-zero (Casino early `96` path).
+    pub room_41: bool,
+    /// `[room+0x53]` is non-zero.
+    pub room_53: bool,
+    /// Casino roll byte `LCG % 100`.
+    pub roll_100: u8,
+    /// Second casino roll byte compared with `0x19`.
+    pub roll_second: u8,
+    /// Chain count used by handler `8f`.
+    pub chain_count: u32,
+    /// Casino period multiple from `[0x6dd618]`.
+    pub period: u64,
+    /// Casino target is species `0x57`.
+    pub species_57: bool,
+    /// Casino room chain contains class-2 species `0x1e`.
+    pub chain_1e: bool,
+    /// `0x4cc930(thing)` selects the alternate branch.
+    pub alt_thing: bool,
+    /// Permission `0x48c5d0(owner, 0x22)` accepted.
+    pub permission_22: bool,
+    /// Permission `0x48c5d0(owner, 0x13)` accepted.
+    pub permission_13: bool,
+    /// Permission `0x48c5d0(owner, 0x25)` accepted.
+    pub permission_25: bool,
+    /// Permission `0x48c5d0(owner, 0x1c)` accepted.
+    pub permission_1c: bool,
+    /// Permission `0x48c5d0(owner, 8)` accepted.
+    pub permission_8: bool,
+    /// Prison fallback owner word `[owner+0x6c3]` byte.
+    pub owner_byte_6c3: u8,
+}
+
+/// Observable effects recorded by room-state handlers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KindRoomStateEffects {
+    /// Owner messages queued through `0x4ba8e0`.
+    pub owner_messages: Vec<u8>,
+    /// Sound ids played through the audio stand-in.
+    pub sounds: Vec<u16>,
+    /// Room managers/helpers called with one argument.
+    pub manager_calls: Vec<(u16, u8)>,
+    /// Owner permission ids requested through `0x48c5d0`.
+    pub permissions: Vec<u8>,
+    /// Things used through `0x495fd0(thing, id)`.
+    pub used_things: Vec<(u32, u8)>,
+    /// Health points awarded through `0x4a98b0`.
+    pub healed_amounts: Vec<u32>,
+    /// Things whose `+0x145` bit was cleared.
+    pub cleared_things: Vec<u32>,
+    /// Target velocities written through `0x4a8ae0`.
+    pub target_velocities: Vec<(u32, [i32; 3])>,
+    /// Timers written at `+0x4c1`/brain words.
+    pub timer_writes: Vec<u64>,
+    /// Lower-12-bit LCG samples used by `79`.
+    pub lcg_samples: Vec<u16>,
+    /// Owner fallback calls from `0x473800`.
+    pub fallback_calls: Vec<(u8, u8)>,
+}
+
+fn kind_room_state_73_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    if ctx.timer_due {
+        effects.timer_writes.push(u64::from(ctx.owner_timer));
+        return actor.brain.post(0x75, tick).accepted;
+    }
+    let point = ctx
+        .target
+        .map(|target| target.point)
+        .unwrap_or_else(|| kind_room_job_self_point(actor.at));
+    actor.brain.room_job_point = Some(point);
+    kind_recovery_post_point(actor, tick, point, 0x74, 0)
+}
+
+fn kind_room_state_74_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    if let Some(target) = ctx.target {
+        if kind_recovery_turn_to(actor, target.point) != 0 {
+            return true;
+        }
+        actor.brain.room_job_point = Some(target.point);
+        actor.brain.casino_ac = 1;
+        effects.used_things.push((target.thing_id, 0x1c));
+        effects
+            .target_velocities
+            .push((target.thing_id, [0x1000, 0x1000, 0]));
+        return true;
+    }
+    if wind_job_active(*actor.action_id) {
+        return true;
+    }
+    if ctx.roll_ok {
+        effects.permissions.push(9);
+        let _ = kind_room_start(actor, 0x29, actor.at, None);
+    } else {
+        effects.manager_calls.push((0x4832, 0x73));
+    }
+    let _ = tick;
+    true
+}
+
+fn kind_room_state_75_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    if !(ctx.tile_kind_ok && ctx.room_member) {
+        return false;
+    }
+    if let Some(target) = ctx.target {
+        if target.flags_f0 & 0x80 != 0 {
+            actor.brain.room_job_point = Some(target.point);
+            if kind_recovery_post_point(
+                actor, tick, target.point, 0x76, 0x80,
+            ) {
+                actor.brain.room_job_word = 0;
+                effects.used_things.push((target.thing_id, 8));
+                return true;
+            }
+        }
+    }
+    effects.fallback_calls.push((1, ctx.owner_byte_6c3));
+    effects.owner_messages.push(0x3a);
+    let point = ctx
+        .room_point_a
+        .unwrap_or_else(|| kind_room_job_self_point(actor.at));
+    actor.brain.room_job_point = Some(point);
+    kind_recovery_post_point(actor, tick, point, 0x74, 0)
+}
+
+fn kind_room_state_76_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    let target = ctx
+        .target
+        .filter(|target| target.flags_f0 & 0x80 != 0);
+    let Some(target) = target else {
+        let _ = actor.brain.post(0x75, tick);
+        return true;
+    };
+    effects.manager_calls.push((0x20, 1));
+    let healed = if ctx.heal_scale <= 0 {
+        0
+    } else if ctx.heal_cap > 0 {
+        ctx.heal_scale.min(ctx.heal_cap) as u32
+    } else {
+        ctx.heal_scale as u32
+    };
+    effects.healed_amounts.push(healed);
+    effects.cleared_things.push(target.thing_id);
+    effects.manager_calls.push((0xd, 0x1a));
+    effects.timer_writes.push(u64::from(ctx.owner_timer));
+    actor.brain.post(0x77, tick).accepted
+}
+
+fn kind_room_state_77_body(actor: &mut KindActor<'_>, tick: u64) -> bool {
+    if wind_job_active(*actor.action_id) {
+        return true;
+    }
+    actor.brain.post(0x75, tick).accepted
+}
+
+fn kind_room_state_79_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    rng: &mut u32,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    if !(ctx.tile_kind_ok && ctx.room_member) {
+        return false;
+    }
+    let point = ctx
+        .room_point_a
+        .unwrap_or_else(|| kind_room_job_self_point(actor.at));
+    let flag = if ctx.point_mode_a { 0x6c } else { 0x68 };
+    actor.brain.room_job_point = Some(point);
+    let _ = kind_recovery_post_point(actor, tick, point, 0x79, flag);
+    let sample = (kind_rng_draw(rng) & 0xfff) as u16;
+    effects.lcg_samples.push(sample);
+    if ctx.tile_matches_room_points {
+        let _ = actor.brain.post(1, tick);
+        let p = ctx.room_point_b.unwrap_or(point);
+        let _ = kind_recovery_post_point(actor, tick, p, 0x57, 0x80);
+    }
+    true
+}
+
+fn kind_room_state_8e_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    rng: &mut u32,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    if !(ctx.tile_kind_ok && ctx.room_member) {
+        return false;
+    }
+    let self_point = kind_room_job_self_point(actor.at);
+    if ctx.room_41 {
+        actor.brain.room_job_point = Some(self_point);
+        return kind_recovery_post_point(
+            actor, tick, self_point, 0x96, 0x80,
+        );
+    }
+    if !ctx.room_53 {
+        return false;
+    }
+    actor.brain.casino_ac = 1;
+    actor.brain.room_job_timer = 0;
+    let bit = kind_rng_draw(rng) & 1;
+    let first = if bit == 0 { 0x4cd3 } else { 0x4cd4 };
+    let second = if bit == 0 { 0x44ec } else { 0x44ee };
+    effects.manager_calls.push((first, 0));
+    effects.manager_calls.push((second, 0));
+    effects.manager_calls.push((0x4d9f, 1));
+    let point = ctx
+        .target
+        .map(|target| target.point)
+        .unwrap_or(self_point);
+    actor.brain.room_job_point = Some(point);
+    kind_recovery_post_point(actor, tick, point, 0x93, 0x80)
+}
+
+fn kind_room_state_8f_body(
+    actor: &mut KindActor<'_>,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    let target = ctx
+        .target
+        .filter(|_| actor.brain.casino_ac != 0);
+    if let Some(target) = target {
+        if kind_recovery_turn_to(actor, target.point) != 0 {
+            return true;
+        }
+        actor.brain.room_job_point = Some(target.point);
+    }
+    let roll = (kind_rng_draw(rng) % 100) as u8;
+    if roll < 0x4b {
+        let second = (kind_rng_draw(rng) % 100) as u8;
+        if second < 0x19 && ctx.permission_22 {
+            effects.permissions.push(0x22);
+            let period = ctx.period.max(1);
+            effects.timer_writes.push(45 * period);
+            if ctx.chain_count > 10 {
+                effects.owner_messages.push(0x50);
+            } else if ctx.chain_count > 2 {
+                effects.owner_messages.push(0x45);
+            }
+        }
+    }
+    effects.permissions.push(0x13);
+    if ctx.permission_13 {
+        let _ = kind_room_start(actor, 0x27, actor.at, None);
+        return actor.brain.post(0x90, tick).accepted;
+    }
+    effects.permissions.push(0x25);
+    if ctx.permission_25 {
+        let _ = kind_room_start(actor, 0x38, actor.at, None);
+        return actor.brain.post(0x90, tick).accepted;
+    }
+    false
+}
+
+fn kind_room_state_90_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    actor.brain.room_job_point = Some(kind_room_job_self_point(actor.at));
+    if wind_job_active(*actor.action_id) {
+        let period = 8 * ctx.period.max(1);
+        if tick % period == 0 {
+            effects.sounds.push(0xe1);
+        }
+        return true;
+    }
+    actor.brain.post(0x8e, tick).accepted
+}
+
+fn kind_room_state_91_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    rng: &mut u32,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    let target = ctx
+        .target
+        .filter(|_| actor.brain.casino_ac != 0);
+    let Some(target) = target else {
+        let _ = actor.brain.post(0x8e, tick);
+        return true;
+    };
+    if kind_recovery_turn_to(actor, target.point) != 0 {
+        return true;
+    }
+    actor.brain.room_job_point = Some(target.point);
+    effects.permissions.push(0xe);
+    effects
+        .permissions
+        .push(if ctx.alt_thing { 8 } else { 9 });
+    effects.permissions.push(0x14);
+    let base = if ctx.alt_thing { 0x43 } else { 0x41 };
+    let job = base + (kind_rng_draw(rng) & 1) as u8;
+    let _ = kind_room_start(actor, job, actor.at, Some(3));
+    actor.brain.post(0x92, tick).accepted
+}
+
+fn kind_room_state_92_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    actor.brain.room_job_point = Some(kind_room_job_self_point(actor.at));
+    if !wind_job_active(*actor.action_id) {
+        return actor.brain.post(0x8e, tick).accepted;
+    }
+    let period = ctx.period.max(1);
+    if tick % (4 * period) == 0 && ctx.species_57 && ctx.chain_1e {
+        let id = ctx
+            .target
+            .map(|target| target.thing_id)
+            .unwrap_or(0);
+        effects.used_things.push((id, 0x12));
+        effects.sounds.push(0xd5);
+    } else if tick % (8 * period) == 0 {
+        effects.sounds.push(0xd5);
+    }
+    true
+}
+
+fn kind_room_state_93_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+) -> bool {
+    let _ = kind_room_start(actor, 0x44, actor.at, Some(1));
+    actor.brain.post(0x94, tick).accepted
+}
+
+fn kind_room_state_94_body(actor: &mut KindActor<'_>, tick: u64) -> bool {
+    actor.brain.room_job_point = Some(kind_room_job_self_point(actor.at));
+    if wind_job_active(*actor.action_id) {
+        return true;
+    }
+    actor.brain.post(0x8e, tick).accepted
+}
+
+fn kind_room_state_96_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRoomStateContext,
+    effects: &mut KindRoomStateEffects,
+) -> bool {
+    if actor.brain.think_count == 1 {
+        kind_recovery_cancel(actor);
+        effects.permissions.push(0x1c);
+        if ctx.permission_1c {
+            let _ = kind_room_start(actor, 0x39, actor.at, Some(0x40));
+        } else {
+            effects.permissions.push(8);
+            if ctx.permission_8 {
+                let _ = kind_room_start(
+                    actor, 0x23, actor.at, Some(0x40),
+                );
+            }
+        }
+    }
+    if wind_job_active(*actor.action_id) {
+        return true;
+    }
+    let _ = actor.brain.post(1, tick);
+    actor.brain.post(0x8e, tick).accepted
+}
+
+fn kind_room_state_context_for(
+    grid: &Grid,
+    objects: &[RoomObject],
+    side: u8,
+    keeper: u8,
+    at: (i32, i32),
+    current: u16,
+) -> KindRoomStateContext {
+    let rec = kind_recovery_context_for(
+        grid, objects, side, keeper, at, current,
+    );
+    KindRoomStateContext {
+        tile_kind_ok: rec.tile_kind_ok,
+        room_member: rec.room_member,
+        target: rec.target,
+        roll_ok: true,
+        timer_due: false,
+        heal_scale: 100,
+        heal_cap: 100,
+        owner_timer: 0,
+        level_limit_ok: true,
+        scratch_zero: true,
+        neighbour_nonzero: false,
+        point_mode_a: false,
+        tile_matches_room_points: false,
+        room_point_a: None,
+        room_point_b: None,
+        room_41: false,
+        room_53: true,
+        roll_100: 0,
+        roll_second: 0,
+        chain_count: 0,
+        period: 1,
+        species_57: false,
+        chain_1e: false,
+        alt_thing: false,
+        permission_22: false,
+        permission_13: true,
+        permission_25: false,
+        permission_1c: true,
+        permission_8: false,
+        owner_byte_6c3: 0,
+    }
+}
+
 macro_rules! impl_kind_handlers {
     ($ty:ty, $actor:ident) => {
         impl $ty {
@@ -20773,6 +21243,58 @@ macro_rules! impl_kind_handlers {
                         &mut actor, tick, ctx, effects,
                     ),
                     0x70 => kind_room_job_70_body(&mut actor, tick),
+                    _ => return None,
+                };
+                Some(result)
+            }
+
+            /// Run the Prison tail `73`..`79` and Casino `8e`..`96`
+            /// handlers on either actor.
+            pub fn run_kind_room_state_handler_at(
+                &mut self,
+                tick: u64,
+                rng: &mut u32,
+                ctx: &KindRoomStateContext,
+                effects: &mut KindRoomStateEffects,
+            ) -> Option<bool> {
+                let mut actor = $actor(self);
+                let result = match actor.brain.current {
+                    0x73 => kind_room_state_73_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0x74 => kind_room_state_74_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0x75 => kind_room_state_75_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0x76 => kind_room_state_76_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0x77 => kind_room_state_77_body(&mut actor, tick),
+                    0x79 => kind_room_state_79_body(
+                        &mut actor, tick, rng, ctx, effects,
+                    ),
+                    0x8e => kind_room_state_8e_body(
+                        &mut actor, tick, rng, ctx, effects,
+                    ),
+                    0x8f => kind_room_state_8f_body(
+                        &mut actor, rng, tick, ctx, effects,
+                    ),
+                    0x90 => kind_room_state_90_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0x91 => kind_room_state_91_body(
+                        &mut actor, tick, rng, ctx, effects,
+                    ),
+                    0x92 => kind_room_state_92_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0x93 => kind_room_state_93_body(&mut actor, tick),
+                    0x94 => kind_room_state_94_body(&mut actor, tick),
+                    0x96 => kind_room_state_96_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
                     _ => return None,
                 };
                 Some(result)
@@ -35343,6 +35865,26 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
+                let room_state_ctx = kind_room_state_context_for(
+                    &grid,
+                    &all_room_objects,
+                    side,
+                    keeper,
+                    creature.at,
+                    creature.brain.current,
+                );
+                let mut room_state_effects =
+                    KindRoomStateEffects::default();
+                if let Some(false) = creature
+                    .run_kind_room_state_handler_at(
+                        tick,
+                        &mut self.map_rng,
+                        &room_state_ctx,
+                        &mut room_state_effects,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
                 let tile_terrain =
                     grid.terrain_code(creature.at.0, creature.at.1);
                 if let Some(false) = creature.run_hero_gate_action_handler(
@@ -39168,6 +39710,26 @@ impl World {
                             &mut self.map_rng,
                             &room_job_ctx,
                             &mut room_job_effects,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let room_state_ctx = kind_room_state_context_for(
+                        &grid,
+                        &all_room_objects,
+                        side,
+                        keeper,
+                        hero.at,
+                        hero.brain.current,
+                    );
+                    let mut room_state_effects =
+                        KindRoomStateEffects::default();
+                    if let Some(false) = hero
+                        .run_kind_room_state_handler_at(
+                            self.tick,
+                            &mut self.map_rng,
+                            &room_state_ctx,
+                            &mut room_state_effects,
                         )
                     {
                         let _ = hero.brain.post(1, self.tick);
@@ -63131,6 +63693,245 @@ mod tests {
         );
         assert_eq!(hero.action_id, 0x1e);
         assert_eq!(effects.permissions, vec![5]);
+    }
+
+    #[test]
+    fn kind_room_state_handlers_run_on_both_actors() {
+        let target = KindRecoveryTarget {
+            species: 0x57,
+            at: (4, 4),
+            point: ((4 << 12) + 0x800, (4 << 12) + 0x800),
+            thing_id: 0x57,
+            facing: (0, -1),
+            flags_f0: 0x80,
+        };
+        let ctx = KindRoomStateContext {
+            tile_kind_ok: true,
+            room_member: true,
+            target: Some(target),
+            roll_ok: true,
+            timer_due: false,
+            heal_scale: 80,
+            heal_cap: 60,
+            owner_timer: 12,
+            level_limit_ok: true,
+            scratch_zero: true,
+            neighbour_nonzero: true,
+            point_mode_a: true,
+            tile_matches_room_points: true,
+            room_point_a: Some(((2 << 12) + 0x800, (2 << 12) + 0x800)),
+            room_point_b: Some(((3 << 12) + 0x800, (3 << 12) + 0x800)),
+            room_41: false,
+            room_53: true,
+            roll_100: 0,
+            roll_second: 0,
+            chain_count: 11,
+            period: 1,
+            species_57: true,
+            chain_1e: true,
+            alt_thing: false,
+            permission_22: true,
+            permission_13: true,
+            permission_25: false,
+            permission_1c: true,
+            permission_8: false,
+            owner_byte_6c3: 4,
+        };
+        let mut effects = KindRoomStateEffects::default();
+        let mut rng = 7u32;
+        let mut c = Creature::new(1, CreatureKind::Goblin, (3, 3));
+        c.facing = (1, 1);
+
+        c.brain.current = 0x73;
+        let _ = c.run_kind_room_state_handler_at(
+            10, &mut rng, &ctx, &mut effects,
+        );
+        assert!(c.brain.room_job_point.is_some());
+        let due = KindRoomStateContext {
+            timer_due: true,
+            ..ctx
+        };
+        c.brain.current = 0x73;
+        effects = KindRoomStateEffects::default();
+        let _ = c.run_kind_room_state_handler_at(
+            11, &mut rng, &due, &mut effects,
+        );
+        assert_eq!(effects.timer_writes, vec![12]);
+
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x74;
+        c.brain.think_count = 1;
+        c.action_id = 0;
+        assert_eq!(
+            c.run_kind_room_state_handler_at(
+                12, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.used_things, vec![(0x57, 0x1c)]);
+        assert_eq!(c.brain.casino_ac, 1);
+        assert_eq!(
+            effects.target_velocities,
+            vec![(0x57, [0x1000, 0x1000, 0])]
+        );
+
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x75;
+        c.brain.room_job_word = 9;
+        let _ = c.run_kind_room_state_handler_at(
+            13, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(effects.used_things, vec![(0x57, 8)]);
+        assert_eq!(c.brain.room_job_word, 0);
+
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x76;
+        let _ = c.run_kind_room_state_handler_at(
+            14, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(effects.healed_amounts, vec![60]);
+        assert_eq!(effects.cleared_things, vec![0x57]);
+        assert_eq!(effects.manager_calls[0], (0x20, 1));
+        assert_eq!(effects.manager_calls[1], (0xd, 0x1a));
+
+        c.brain.current = 0x77;
+        c.action_id = 0x13;
+        assert_eq!(
+            c.run_kind_room_state_handler_at(
+                15, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        c.action_id = 0;
+        let _ = c.run_kind_room_state_handler_at(
+            16, &mut rng, &ctx, &mut effects,
+        );
+        assert!(matches!(c.brain.current, 0x75 | 0x77));
+
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x79;
+        assert_eq!(
+            c.run_kind_room_state_handler_at(
+                17, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.lcg_samples.len(), 1);
+
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x8e;
+        c.brain.casino_ac = 0;
+        let early = KindRoomStateContext {
+            room_41: true,
+            ..ctx
+        };
+        let _ = c.run_kind_room_state_handler_at(
+            18, &mut rng, &early, &mut effects,
+        );
+        assert!(c.brain.room_job_point.is_some());
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x8e;
+        let _ = c.run_kind_room_state_handler_at(
+            19, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.brain.casino_ac, 1);
+        assert_eq!(effects.manager_calls.len(), 3);
+
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x8f;
+        c.brain.think_count = 1;
+        c.facing = (1, 1);
+        c.action_id = 0;
+        let _ = c.run_kind_room_state_handler_at(
+            20, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.action_id, 0x27);
+        assert!(effects.permissions.contains(&0x13));
+
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x90;
+        c.action_id = 0x27;
+        assert_eq!(
+            c.run_kind_room_state_handler_at(
+                24, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.sounds, vec![0xe1]);
+        c.action_id = 0;
+        c.brain.current = 0x90;
+        let _ = c.run_kind_room_state_handler_at(
+            25, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.brain.current, 0x8e);
+
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x91;
+        c.brain.casino_ac = 1;
+        c.facing = (1, 1);
+        c.action_id = 0;
+        let _ = c.run_kind_room_state_handler_at(
+            26, &mut rng, &ctx, &mut effects,
+        );
+        assert!(matches!(c.action_id, 0x41..=0x45));
+        assert_eq!(effects.permissions, vec![0xe, 9, 0x14]);
+
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x92;
+        c.action_id = 0x41;
+        assert_eq!(
+            c.run_kind_room_state_handler_at(
+                28, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.used_things, vec![(0x57, 0x12)]);
+        assert_eq!(effects.sounds, vec![0xd5]);
+
+        c.brain.current = 0x93;
+        c.action_id = 0;
+        let _ = c.run_kind_room_state_handler_at(
+            29, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.action_id, 0x44);
+
+        c.brain.current = 0x94;
+        assert_eq!(
+            c.run_kind_room_state_handler_at(
+                30, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        c.action_id = 0;
+        let _ = c.run_kind_room_state_handler_at(
+            31, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.brain.current, 0x8e);
+
+        effects = KindRoomStateEffects::default();
+        c.brain.current = 0x96;
+        c.brain.think_count = 1;
+        c.action_id = 0x14;
+        let _ = c.run_kind_room_state_handler_at(
+            32, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.action_id, 0x39);
+        assert!(effects.permissions.contains(&0x1c));
+
+        let mut hero = test_hero(910, (3, 3), 100);
+        hero.brain.current = 0x76;
+        effects = KindRoomStateEffects::default();
+        let _ = hero.run_kind_room_state_handler_at(
+            40, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(effects.healed_amounts, vec![60]);
+        hero.brain.current = 0x8e;
+        hero.brain.casino_ac = 0;
+        effects = KindRoomStateEffects::default();
+        let _ = hero.run_kind_room_state_handler_at(
+            41, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(hero.brain.casino_ac, 1);
     }
 
     #[test]

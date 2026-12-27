@@ -4647,9 +4647,11 @@ direct effect on play:
    through `KindRecoveryContext`/`KindRecoveryEffects` on both actors,
    and kinds 11, 12 and 13 run `61`..`62`, `64`..`6a` and `6c`..`70`
    through `KindRoomJobContext`/`KindRoomJobEffects` on both actors.
-   Kind 14's `73`..`79` tail rows and kind 17's `8e`..`96` room-job rows
-   remain open, with `72` and `95`..`98` already backed elsewhere.
-   Kind-27 `106`, kind-29 `f3`/`102`, kind-7
+   The decoded room-state handlers are now also backed: kind 14 tail
+   `73`..`79` (with shared `78`) and kind 17 `8e`..`94`/`96` (with `95`
+   on the steal-gold path) run through `KindRoomStateContext` /
+   `KindRoomStateEffects` on both actors. Kind-27 `106`, kind-29
+   `f3`/`102`, kind-7
    `f0`/`f1` and kind-24 `c9`..`cb` are now implemented.
 3. **Owner, party and manager side effects.** Kind-18 `b5` party loop
    runs the full per-member notification (PartyId modelled on
@@ -4665,8 +4667,13 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch adds the room-job handlers `61`..`62`, `64`..`6a` and
-`6c`..`70` (kinds 11, 12 and 13) on both actors through
+The latest batch adds the room-state handlers for kind 14's tail
+`73`..`79` and kind 17's `8e`..`94`/`96` on both actors through
+`KindRoomStateContext`/`KindRoomStateEffects`, wired in both world
+passes from the grid and owned room objects, with `MessageBrain`
+carrying the casino `brain+0xac` channel byte. The previous batch added
+the room-job handlers `61`..`62`, `64`..`6a` and `6c`..`70` (kinds 11,
+12 and 13) on both actors through
 `KindRoomJobContext`/`KindRoomJobEffects`, wired in both world passes
 from the grid and owned room objects, with `MessageBrain` carrying the
 room-job countdown, word, thing id, cached point and training timer

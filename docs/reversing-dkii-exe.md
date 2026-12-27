@@ -8991,6 +8991,19 @@ searches for `61`/`6c` use the same owned-room object set, and
     posts message 1 via `0x471c10` and point `0x57` flag `0x80`; uses room
     helpers `0x4d87a0`/`0x4d86e0`, an LCG lower-12-bit value and
     `0x486c00(creature, x, y)`.
+**Port status for kind 14 tail.** `run_kind_room_state_handler_at`
+now runs `73`..`77` and `79` on both actors (`78` uses the shared
+`0x46d8a0` handler above). `KindRoomStateContext`/`KindRoomStateEffects`
+carry the room/target gates, timer due and owner timer, heal values,
+level/scratch/neighbour tests, room points, point flag and fallback
+word; effects record owner messages, sounds, manager calls, permission
+ids, used things, heals, cleared things, target velocities, timer writes,
+LCG samples and fallback calls. The world derives the context from the
+grid and owned room objects in both passes. `0x4e6d60`-style station
+selection is approximated by the owned-room target, and the coordinate
+and fallback helpers are represented by context values and recorded
+calls.
+
 - Kind 15 (`0x7f`..`0x82`; tortured, message `0x7f` handler `0x455e50`
   raises creature event 8 at `0x455ffe`):
   - `7f` (`0x455e50`): room kind `0xc`, room `0x44e4c0`,
@@ -9078,6 +9091,15 @@ searches for `61`/`6c` use the same owned-room object set, and
     `0x48c5d0(owner, 8)` starts job `0x23`, both through
     `0x48e700(..., 0x40, ...)`; later an active job returns 1, otherwise it
     posts message 1 and `0x8e`.
+
+**Port status for kind 17.** `run_kind_room_state_handler_at` now runs
+`8e`..`94` and `96` on both actors (`95` is the earlier steal-gold
+handler). The context carries room flags `+0x41`/`+0x53`, rolls, chain
+count, period, target species/chain flags, permission gates and owner
+word; effects record sounds, manager calls, permissions, used things,
+timer writes and owner messages. `0x486cf0` stays a no-op stand-in,
+`0x4cd320`/`0x4cd4b0`/`0x44ec60`/`0x44ee70` are recorded manager calls,
+and `0x48c5d0` permissions are a context gate with recorded requests.
 
 ### Kind 3: the 43 job handlers
 
