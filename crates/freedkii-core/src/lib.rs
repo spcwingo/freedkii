@@ -6041,6 +6041,31 @@ fn turn_toward_facing(
     turn_delta_word(new_yaw, target_yaw)
 }
 
+/// Turn `facing` toward fixed 12.12 points as `0x4a96b0` does.
+fn turn_toward_fixed_facing(
+    facing: &mut (i32, i32),
+    from: (i32, i32),
+    target: (i32, i32),
+    rate: u32,
+) -> u16 {
+    let target_yaw = yaw_to_point(target.0 - from.0, target.1 - from.1);
+    let current = facing_yaw(*facing).unwrap_or(0);
+    let diff = turn_delta_word(current, target_yaw);
+    if diff == 0 {
+        return 0;
+    }
+    let rate = (rate & 0x7ff) as u16;
+    let step = if rate < diff { rate } else { diff };
+    let signed = if turn_forward(current, target_yaw) {
+        i32::from(step)
+    } else {
+        -i32::from(step)
+    };
+    *facing = rotate_facing(*facing, signed);
+    let new_yaw = facing_yaw(*facing).unwrap_or(current);
+    turn_delta_word(new_yaw, target_yaw)
+}
+
 /// The Cyclone handler's facing delta in 1/2048 turns, or `None` when
 /// `at` lies outside the Data1-tile radius around `center`.
 ///
@@ -8119,15 +8144,16 @@ impl Creature {
     /// Run the decoded Prison capture handler `0x7b` (`0x454840`).
     ///
     /// Returns 1 while the think count is at most 1. Later thinks require
-    /// a Prison tile. The original calls the actor's vtable `+0x24` with
-    /// the tile's low object id when the actor's owner matches neutral
-    /// player id 2; the port records that call as unmodelled. It then
+    /// a Prison tile. When the actor's owner is the neutral player it
+    /// calls vtable `+0x24` with the tile owner word, which is the mapped
+    /// owner change at [`Creature::set_owner_mapped`]; the gridded world
+    /// path uses [`Self::run_prison_capture_handler_mapped_at`]. It then
     /// posts `0x72` and returns whether the post was accepted. Returns
     /// `None` for other messages.
     pub fn run_prison_capture_handler_at(
         &mut self,
         tile: Option<Tile>,
-        side: u8,
+        _side: u8,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x7b {
@@ -8139,7 +8165,31 @@ impl Creature {
         if tile != Some(Tile::Prison) {
             return Some(false);
         }
-        let _neutral = side == NEUTRAL_PLAYER;
+        Some(self.post_message(0x72, tick).accepted)
+    }
+
+    /// Run `0x7b` with the grid and tile owner so a neutral actor's
+    /// vtable `+0x24` call changes owner through `0x49d660`.
+    pub(crate) fn run_prison_capture_handler_mapped_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        grid: &mut Grid,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7b {
+            return None;
+        }
+        if self.brain.think_count <= 1 {
+            return Some(true);
+        }
+        if tile != Some(Tile::Prison) {
+            return Some(false);
+        }
+        if side == NEUTRAL_PLAYER {
+            self.set_owner_mapped(grid, tile_owner);
+        }
         Some(self.post_message(0x72, tick).accepted)
     }
 
@@ -8147,20 +8197,21 @@ impl Creature {
     ///
     /// Requires an owner-owned Torture Chamber tile. It walks the room's
     /// objects in order and records each object's cell in
-    /// [`MessageBrain::room_point`]. An object cell with a victim already
-    /// in message `0x7e` (`victim_cells`) is skipped; otherwise it posts
-    /// message 6 with outer `0x7d` at the aimed point and returns 1. The
-    /// aim offsets the cell centre by the indoor map-LCG angle or the
-    /// outdoor `44cd80` stride. When no object post succeeds it posts
-    /// `0x7f` at `station`, sets [`MessageBrain::torture_station_flag`]
-    /// (bit 20 of `+0x3e9`), and returns 1; with no station it returns 0.
+    /// [`MessageBrain::room_point`]. An object whose cell-centre fixed
+    /// point matches an owner-list `0x7e` creature's `+0x366`/`+0x36a`
+    /// target (`victim_points`) is skipped; otherwise it posts message 6
+    /// with outer `0x7d` at the aimed point and returns 1. The aim offsets
+    /// the cell centre by the indoor map-LCG angle or the outdoor
+    /// `44cd80` stride. When no object post succeeds it posts `0x7f` at
+    /// `station`, sets [`MessageBrain::torture_station_flag`] (bit 20 of
+    /// `+0x3e9`), and returns 1; with no station it returns 0.
     pub fn run_torture_room_handler_at(
         &mut self,
         tile: Option<Tile>,
         tile_owner: u8,
         side: u8,
         objects: &[TortureRoomAim],
-        victim_cells: &[(i32, i32)],
+        victim_points: &[(i32, i32)],
         station: Option<(i32, i32)>,
         map_rng: &mut u32,
         tick: u64,
@@ -8174,7 +8225,8 @@ impl Creature {
         for aim in objects {
             let object = aim.object;
             self.brain.room_point = object.at;
-            if victim_cells.contains(&object.at) {
+            let cell_point = tile_centre_fixed(object.at);
+            if victim_points.contains(&cell_point) {
                 continue;
             }
             let point = torture_room_aim_point(
@@ -8253,7 +8305,7 @@ impl Creature {
     pub fn run_torture_victim_handler_at(
         &mut self,
         point_valid: bool,
-        victim_at: Option<(i32, i32)>,
+        victim_fixed: Option<(i32, i32)>,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x7d {
@@ -8262,12 +8314,12 @@ impl Creature {
         if !point_valid {
             return Some(false);
         }
-        let Some(victim) = victim_at else {
+        let Some(victim) = victim_fixed else {
             return Some(false);
         };
-        let remaining = turn_toward_facing(
+        let remaining = turn_toward_fixed_facing(
             &mut self.facing,
-            self.at,
+            tile_centre_fixed(self.at),
             victim,
             self.kind.turn_rate(),
         );
@@ -8294,7 +8346,7 @@ impl Creature {
     /// `0x7d` and returns whether `0x7d` was accepted.
     pub fn run_torture_retry_handler_at(
         &mut self,
-        victim_at: Option<(i32, i32)>,
+        victim_fixed: Option<(i32, i32)>,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x7e {
@@ -8309,10 +8361,10 @@ impl Creature {
             self.brain.room_saved = self.at;
         }
         let mut hit = false;
-        if let Some(victim) = victim_at {
-            let _ = turn_toward_facing(
+        if let Some(victim) = victim_fixed {
+            let _ = turn_toward_fixed_facing(
                 &mut self.facing,
-                self.at,
+                tile_centre_fixed(self.at),
                 victim,
                 self.kind.turn_rate(),
             );
@@ -12666,7 +12718,7 @@ impl Hero {
     pub fn run_prison_capture_handler_at(
         &mut self,
         tile: Option<Tile>,
-        side: u8,
+        _side: u8,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x7b {
@@ -12678,7 +12730,31 @@ impl Hero {
         if tile != Some(Tile::Prison) {
             return Some(false);
         }
-        let _neutral = side == NEUTRAL_PLAYER;
+        Some(self.brain.post(0x72, tick).accepted)
+    }
+
+    /// Run `0x7b` on a hero with the grid and tile owner so a neutral
+    /// actor's vtable `+0x24` call goes through `0x49d660`.
+    pub(crate) fn run_prison_capture_handler_mapped_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        grid: &mut Grid,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7b {
+            return None;
+        }
+        if self.brain.think_count <= 1 {
+            return Some(true);
+        }
+        if tile != Some(Tile::Prison) {
+            return Some(false);
+        }
+        if side == NEUTRAL_PLAYER {
+            self.set_owner_mapped(grid, tile_owner);
+        }
         Some(self.brain.post(0x72, tick).accepted)
     }
 
@@ -12690,7 +12766,7 @@ impl Hero {
         tile_owner: u8,
         side: u8,
         objects: &[TortureRoomAim],
-        victim_cells: &[(i32, i32)],
+        victim_points: &[(i32, i32)],
         station: Option<(i32, i32)>,
         map_rng: &mut u32,
         tick: u64,
@@ -12704,7 +12780,8 @@ impl Hero {
         for aim in objects {
             let object = aim.object;
             self.brain.room_point = object.at;
-            if victim_cells.contains(&object.at) {
+            let cell_point = tile_centre_fixed(object.at);
+            if victim_points.contains(&cell_point) {
                 continue;
             }
             let point = torture_room_aim_point(
@@ -12736,7 +12813,7 @@ impl Hero {
     pub fn run_torture_victim_handler_at(
         &mut self,
         point_valid: bool,
-        victim_at: Option<(i32, i32)>,
+        victim_fixed: Option<(i32, i32)>,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x7d {
@@ -12745,12 +12822,12 @@ impl Hero {
         if !point_valid {
             return Some(false);
         }
-        let Some(victim) = victim_at else {
+        let Some(victim) = victim_fixed else {
             return Some(false);
         };
-        let remaining = turn_toward_facing(
+        let remaining = turn_toward_fixed_facing(
             &mut self.facing,
-            self.at,
+            tile_centre_fixed(self.at),
             victim,
             self.kind.turn_rate(),
         );
@@ -12771,7 +12848,7 @@ impl Hero {
     /// [`Creature::run_torture_retry_handler_at`].
     pub fn run_torture_retry_handler_at(
         &mut self,
-        victim_at: Option<(i32, i32)>,
+        victim_fixed: Option<(i32, i32)>,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x7e {
@@ -12786,10 +12863,10 @@ impl Hero {
             self.brain.room_saved = self.at;
         }
         let mut hit = false;
-        if let Some(victim) = victim_at {
-            let _ = turn_toward_facing(
+        if let Some(victim) = victim_fixed {
+            let _ = turn_toward_fixed_facing(
                 &mut self.facing,
-                self.at,
+                tile_centre_fixed(self.at),
                 victim,
                 self.kind.turn_rate(),
             );
@@ -29540,8 +29617,15 @@ impl World {
     }
 
     /// Every Torture Chamber object of every owner, for the kind-15
-    /// handlers. Unlike [`World::room_objects`], this includes rival
-    /// rooms; the map RNG and crypt state are read-only here.
+    /// handlers, in the engine's object-chain order.
+    ///
+    /// Room objects spawn in structural, first-block and second-block
+    /// order, and `0x4db390` inserts each one at the head of `room+0xe`
+    /// (and the room's ObjectList at `room+0xa` inserts at the head too);
+    /// the chain is therefore reverse spawn order, which decides equal
+    /// distance station ties in `0x4e6d60`. Unlike [`World::room_objects`],
+    /// this includes rival rooms; the map RNG and crypt state are
+    /// read-only here.
     fn torture_room_objects(&self) -> Vec<RoomObject> {
         let mut objects = Vec::new();
         for (owner, record, mut tiles) in self.all_room_groups() {
@@ -29551,11 +29635,13 @@ impl World {
                 continue;
             }
             tiles.sort_unstable();
-            objects.extend(self.room_objects_for(
+            let mut spawned = self.room_objects_for(
                 RoomKind::TortureChamber,
                 &tiles,
                 owner,
-            ));
+            );
+            spawned.reverse();
+            objects.extend(spawned);
         }
         objects
     }
@@ -35986,6 +36072,7 @@ impl World {
         tile: Option<Tile>,
         objects: &[RoomObject],
         allies: &[TortureAlly],
+        fixed_points: &BTreeMap<AllyMessageTarget, (i32, i32)>,
         occupants: &[TortureOccupant],
         tick: u64,
     ) -> Option<bool> {
@@ -36005,17 +36092,17 @@ impl World {
             space,
             AllyMessageTarget::Creature(creature.id),
         );
-        let victim_cells: Vec<(i32, i32)> = allies
+        let victim_points: Vec<(i32, i32)> = allies
             .iter()
             .filter(|ally| ally.side == side && ally.current == 0x7e)
-            .map(|ally| ally.at)
+            .map(|ally| torture_ally_fixed_point(ally, fixed_points))
             .collect();
         creature.run_torture_room_handler_at(
             tile,
             tile_owner,
             side,
             &aims,
-            &victim_cells,
+            &victim_points,
             station,
             &mut self.map_rng,
             tick,
@@ -36033,6 +36120,7 @@ impl World {
         tile: Option<Tile>,
         objects: &[RoomObject],
         allies: &[TortureAlly],
+        fixed_points: &BTreeMap<AllyMessageTarget, (i32, i32)>,
         occupants: &[TortureOccupant],
         tick: u64,
     ) -> Option<bool> {
@@ -36056,17 +36144,17 @@ impl World {
             space,
             AllyMessageTarget::Hero(hero.id),
         );
-        let victim_cells: Vec<(i32, i32)> = allies
+        let victim_points: Vec<(i32, i32)> = allies
             .iter()
             .filter(|ally| ally.side == side && ally.current == 0x7e)
-            .map(|ally| ally.at)
+            .map(|ally| torture_ally_fixed_point(ally, fixed_points))
             .collect();
         hero.run_torture_room_handler_at(
             tile,
             tile_owner,
             side,
             &aims,
-            &victim_cells,
+            &victim_points,
             station,
             &mut self.map_rng,
             tick,
@@ -36078,7 +36166,7 @@ impl World {
         &mut self,
         creature: &mut Creature,
         grid: &Grid,
-        allies: &[TortureAlly],
+        tile_things: &[TortureTileThing],
         tick: u64,
     ) -> Option<bool> {
         if creature.brain.current != 0x7d {
@@ -36087,7 +36175,7 @@ impl World {
         let point = creature.brain.room_point;
         let valid = grid.get(point.0, point.1).is_some();
         let victim = valid
-            .then(|| torture_victim_at(allies, point))
+            .then(|| torture_tile_victim_at(tile_things, point))
             .flatten();
         creature.run_torture_victim_handler_at(valid, victim, tick)
     }
@@ -36097,7 +36185,7 @@ impl World {
         &mut self,
         hero: &mut Hero,
         grid: &Grid,
-        allies: &[TortureAlly],
+        tile_things: &[TortureTileThing],
         tick: u64,
     ) -> Option<bool> {
         if hero.brain.current != 0x7d {
@@ -36106,7 +36194,7 @@ impl World {
         let point = hero.brain.room_point;
         let valid = grid.get(point.0, point.1).is_some();
         let victim = valid
-            .then(|| torture_victim_at(allies, point))
+            .then(|| torture_tile_victim_at(tile_things, point))
             .flatten();
         hero.run_torture_victim_handler_at(valid, victim, tick)
     }
@@ -36115,14 +36203,14 @@ impl World {
     fn run_torture_retry_handler_creature(
         &mut self,
         creature: &mut Creature,
-        allies: &[TortureAlly],
+        tile_things: &[TortureTileThing],
         tick: u64,
     ) -> Option<bool> {
         if creature.brain.current != 0x7e {
             return None;
         }
         let point = creature.brain.room_point;
-        let victim = torture_victim_at(allies, point);
+        let victim = torture_tile_victim_at(tile_things, point);
         creature.run_torture_retry_handler_at(victim, tick)
     }
 
@@ -36130,14 +36218,14 @@ impl World {
     fn run_torture_retry_handler_hero(
         &mut self,
         hero: &mut Hero,
-        allies: &[TortureAlly],
+        tile_things: &[TortureTileThing],
         tick: u64,
     ) -> Option<bool> {
         if hero.brain.current != 0x7e {
             return None;
         }
         let point = hero.brain.room_point;
-        let victim = torture_victim_at(allies, point);
+        let victim = torture_tile_victim_at(tile_things, point);
         hero.run_torture_retry_handler_at(victim, tick)
     }
 
@@ -36506,6 +36594,12 @@ impl World {
                     }),
             )
             .collect();
+        let (torture_fixed, torture_tile_things) =
+            torture_actor_snapshot(
+                &creatures,
+                &self.heroes,
+                &self.kind2_motion,
+            );
         let mut pending_ally_messages: Vec<(AllyMessageTarget, u16)> =
             Vec::new();
         let mut reaction_target_flags: Vec<u32> = Vec::new();
@@ -37234,7 +37328,13 @@ impl World {
                     let _ = creature.post_message(1, tick);
                 }
                 if let Some(false) = creature
-                    .run_prison_capture_handler_at(room_tile, side, tick)
+                    .run_prison_capture_handler_mapped_at(
+                        room_tile,
+                        tile_owner,
+                        side,
+                        &mut grid,
+                        tick,
+                    )
                 {
                     let _ = creature.post_message(1, tick);
                 }
@@ -37248,6 +37348,7 @@ impl World {
                         room_tile,
                         &torture_objects,
                         &torture_allies,
+                        &torture_fixed,
                         &torture_occupants,
                         tick,
                     )
@@ -37258,7 +37359,7 @@ impl World {
                     .run_torture_victim_handler_creature(
                         creature,
                         &grid,
-                        &torture_allies,
+                        &torture_tile_things,
                         tick,
                     )
                 {
@@ -37267,7 +37368,7 @@ impl World {
                 if let Some(false) = self
                     .run_torture_retry_handler_creature(
                         creature,
-                        &torture_allies,
+                        &torture_tile_things,
                         tick,
                     )
                 {
@@ -40253,6 +40354,12 @@ impl World {
                     }),
             )
             .collect();
+        let (torture_fixed, torture_tile_things) =
+            torture_actor_snapshot(
+                &creatures,
+                &heroes,
+                &self.kind2_motion,
+            );
         let mut pending_ally_messages: Vec<(AllyMessageTarget, u16)> =
             Vec::new();
         let torture_occupants: Vec<TortureOccupant> = creatures
@@ -41232,9 +41339,11 @@ impl World {
                         let _ = hero.brain.post(1, self.tick);
                     }
                     if let Some(false) = hero
-                        .run_prison_capture_handler_at(
+                        .run_prison_capture_handler_mapped_at(
                             room_tile,
+                            tile_owner,
                             side,
+                            &mut grid,
                             self.tick,
                         )
                     {
@@ -41250,6 +41359,7 @@ impl World {
                             room_tile,
                             &torture_objects,
                             &torture_allies,
+                            &torture_fixed,
                             &torture_occupants,
                             self.tick,
                         )
@@ -41260,7 +41370,7 @@ impl World {
                         .run_torture_victim_handler_hero(
                             hero,
                             &grid,
-                            &torture_allies,
+                            &torture_tile_things,
                             self.tick,
                         )
                     {
@@ -41269,7 +41379,7 @@ impl World {
                     if let Some(false) = self
                         .run_torture_retry_handler_hero(
                             hero,
-                            &torture_allies,
+                            &torture_tile_things,
                             self.tick,
                         )
                     {
@@ -47833,7 +47943,7 @@ fn ring_index(
 }
 
 /// One live creature-thing candidate for message `0x83`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum AllyMessageTarget {
     Creature(u32),
     Hero(u32),
@@ -47847,6 +47957,99 @@ struct TortureAlly {
     side: u8,
     active_kind: Option<u8>,
     current: u16,
+}
+
+/// One class-0 actor entry in a tile's thing chain for `7d`/`7e`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TortureTileThing {
+    /// Thing class byte `+0x12`; `7d`/`7e` accept class zero.
+    class: u8,
+    /// Current tile.
+    at: (i32, i32),
+    /// Fixed position `+0x1a`/`+0x1e` the handler turns toward.
+    fixed_at: (i32, i32),
+    /// Current message word `+0x25d`.
+    current: u16,
+    /// Active state kind from `0x472f30`.
+    active_kind: Option<u8>,
+}
+
+/// Cell-centre fixed point for a tile.
+fn tile_centre_fixed(at: (i32, i32)) -> (i32, i32) {
+    (
+        at.0.wrapping_shl(12).wrapping_add(0x800),
+        at.1.wrapping_shl(12).wrapping_add(0x800),
+    )
+}
+
+/// The actor's 12.12 position: a live kind-2 route position when present,
+/// otherwise the tile centre.
+fn torture_actor_fixed_point(
+    at: (i32, i32),
+    route: Option<&motion::MotionRoute>,
+) -> (i32, i32) {
+    route
+        .map(|route| (route.position.x, route.position.y))
+        .unwrap_or_else(|| tile_centre_fixed(at))
+}
+
+/// Build the `7c` owner-list target points and the class-0 tile chain
+/// entries for `7d`/`7e`.
+fn torture_actor_snapshot(
+    creatures: &[Creature],
+    heroes: &[Hero],
+    routes: &BTreeMap<CombatTarget, motion::MotionRoute>,
+) -> (
+    BTreeMap<AllyMessageTarget, (i32, i32)>,
+    Vec<TortureTileThing>,
+) {
+    let mut fixed = BTreeMap::new();
+    let mut chain = Vec::new();
+    for creature in creatures.iter().filter(|c| c.hp > 0) {
+        let target = AllyMessageTarget::Creature(creature.id);
+        let fixed_at = torture_actor_fixed_point(
+            creature.at,
+            routes.get(&CombatTarget::Creature(creature.id)),
+        );
+        fixed.insert(target, fixed_at);
+        chain.push(TortureTileThing {
+            class: 0,
+            at: creature.at,
+            fixed_at,
+            current: creature.brain.current,
+            active_kind: creature.brain.active_kind(),
+        });
+    }
+    for hero in heroes.iter().filter(|h| h.hp > 0) {
+        let target = AllyMessageTarget::Hero(hero.id);
+        let fixed_at = torture_actor_fixed_point(
+            hero.at,
+            routes.get(&CombatTarget::Hero(hero.id)),
+        );
+        fixed.insert(target, fixed_at);
+        chain.push(TortureTileThing {
+            class: 0,
+            at: hero.at,
+            fixed_at,
+            current: hero.brain.current,
+            active_kind: hero.brain.active_kind(),
+        });
+    }
+    // Tile and room chains insert at the head, so newest entries come
+    // first. Actor spawn order in the snapshot is the reverse.
+    chain.reverse();
+    (fixed, chain)
+}
+
+/// Fixed target point for a `7c` owner-list victim.
+fn torture_ally_fixed_point(
+    ally: &TortureAlly,
+    fixed: &BTreeMap<AllyMessageTarget, (i32, i32)>,
+) -> (i32, i32) {
+    fixed
+        .get(&ally.target)
+        .copied()
+        .unwrap_or_else(|| tile_centre_fixed(ally.at))
 }
 
 /// What a `0x83` think decides for its actor.
@@ -48041,20 +48244,21 @@ fn prison_room_context(
     Some((center, center))
 }
 
-/// Find a Torture victim at `point` in message `0x85` or state kind
-/// `0xf`, as `7d` and `7e` test on the tile's thing chain.
-fn torture_victim_at(
-    allies: &[TortureAlly],
+/// Scan the tile's class-0 thing chain at `point` for the first thing in
+/// message `0x85` or state kind `0xf`, returning its fixed target point.
+fn torture_tile_victim_at(
+    things: &[TortureTileThing],
     point: (i32, i32),
 ) -> Option<(i32, i32)> {
-    allies
+    things
         .iter()
-        .find(|ally| {
-            ally.at == point
-                && (ally.current == 0x85
-                    || ally.active_kind == Some(0x0f))
+        .find(|thing| {
+            thing.class == 0
+                && thing.at == point
+                && (thing.current == 0x85
+                    || thing.active_kind == Some(0x0f))
         })
-        .map(|ally| ally.at)
+        .map(|thing| thing.fixed_at)
 }
 
 fn torture_room_tiles(
@@ -53329,6 +53533,210 @@ mod tests {
     }
 
     #[test]
+    fn torture_room_objects_follow_head_inserted_chain_order() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        let mut tiles = Vec::new();
+        for y in 8..11 {
+            for x in 16..19 {
+                world.grid.set(x, y, Tile::TortureChamber);
+                world.grid.set_owner(x, y, keeper);
+                tiles.push((x, y));
+            }
+        }
+        let spawned = world.room_objects_for(
+            RoomKind::TortureChamber,
+            &tiles,
+            keeper,
+        );
+        let chain: Vec<RoomObject> = world
+            .torture_room_objects()
+            .into_iter()
+            .filter(|object| tiles.contains(&object.at))
+            .collect();
+        assert!(!spawned.is_empty());
+        let mut expected = spawned;
+        expected.reverse();
+        assert_eq!(chain, expected);
+    }
+
+    #[test]
+    fn torture_actor_snapshot_tracks_fixed_points_and_chain_order() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        creature.brain.current = 0x7c;
+        let mut hero = test_hero(2, (2, 2), 100);
+        hero.brain.current = 0x7e;
+        let mut routes = BTreeMap::new();
+        let point = motion::SubTilePoint {
+            x: 0x2801,
+            y: 0x2800,
+            z: 0,
+        };
+        routes.insert(
+            CombatTarget::Creature(1),
+            motion::MotionRoute::new(point, Vec::new()),
+        );
+        let (fixed, chain) = torture_actor_snapshot(
+            &[creature],
+            &[hero],
+            &routes,
+        );
+        assert_eq!(
+            fixed.get(&AllyMessageTarget::Creature(1)),
+            Some(&(0x2801, 0x2800))
+        );
+        assert_eq!(
+            fixed.get(&AllyMessageTarget::Hero(2)),
+            Some(&tile_centre_fixed((2, 2)))
+        );
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].current, 0x7e);
+        assert_eq!(chain[1].current, 0x7c);
+        assert_eq!(chain[1].fixed_at, (0x2801, 0x2800));
+    }
+
+    #[test]
+    fn torture_7c_checks_owner_target_fixed_point() {
+        let side = 3u8;
+        let object = RoomObject {
+            kind: 8,
+            at: (2, 2),
+            owner: side,
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let aim = TortureRoomAim {
+            object,
+            indoor: false,
+            dir: Some(0),
+        };
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        let mut map_rng = MAP_RNG_INITIAL;
+        actor.brain.current = 0x7c;
+        assert_eq!(
+            actor.run_torture_room_handler_at(
+                Some(Tile::TortureChamber),
+                side,
+                side,
+                &[aim],
+                &[(0x2801, 0x2800)],
+                Some((3, 3)),
+                &mut map_rng,
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.outer, 0x7d);
+    }
+
+    #[test]
+    fn torture_tile_chain_scan_filters_class_and_returns_fixed_target() {
+        let first = TortureTileThing {
+            class: 0,
+            at: (2, 2),
+            fixed_at: (0x2801, 0x2800),
+            current: 0x7e,
+            active_kind: Some(0x0f),
+        };
+        let second = TortureTileThing {
+            fixed_at: (0x2900, 0x2900),
+            ..first
+        };
+        let object = TortureTileThing {
+            class: 2,
+            ..first
+        };
+        let things = [object, first, second];
+        assert_eq!(
+            torture_tile_victim_at(&things, (2, 2)),
+            Some((0x2801, 0x2800))
+        );
+        assert_eq!(torture_tile_victim_at(&things, (3, 3)), None);
+        let mut facing = (0, -1);
+        assert_ne!(
+            turn_toward_fixed_facing(
+                &mut facing,
+                (0x2800, 0x2800),
+                (0x2801, 0x2800),
+                1,
+            ),
+            0
+        );
+        assert_ne!(facing, (0, -1));
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        actor.brain.current = 0x7d;
+        actor.facing = (0, -1);
+        assert_eq!(
+            actor.run_torture_victim_handler_at(
+                true,
+                Some((0x2800, 0x2800 - 0x400)),
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.action_id, 0x3f);
+    }
+
+    #[test]
+    fn prison_7b_neutral_actors_take_the_tile_owner() {
+        let mut grid = Grid::new(3, 3, vec![Tile::Floor; 9]).unwrap();
+        grid.set(2, 2, Tile::Prison);
+        grid.set_owner(2, 2, 3);
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        actor.owner = NEUTRAL_PLAYER;
+        actor.brain.current = 0x7b;
+        actor.brain.think_count = 2;
+        assert_eq!(
+            actor.run_prison_capture_handler_mapped_at(
+                Some(Tile::Prison),
+                3,
+                NEUTRAL_PLAYER,
+                &mut grid,
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.owner, 3);
+        assert_eq!(grid.occupant_owner(2, 2), Some(3));
+
+        let mut owner = Creature::new(2, CreatureKind::Goblin, (2, 2));
+        owner.owner = 4;
+        owner.brain.current = 0x7b;
+        owner.brain.think_count = 2;
+        assert_eq!(
+            owner.run_prison_capture_handler_mapped_at(
+                Some(Tile::Prison),
+                3,
+                4,
+                &mut grid,
+                11,
+            ),
+            Some(true)
+        );
+        assert_eq!(owner.owner, 4);
+
+        let mut hero = test_hero(3, (2, 2), 100);
+        hero.turncoat_player = NEUTRAL_PLAYER;
+        hero.turncoat_timer = 1;
+        hero.brain.current = 0x7b;
+        hero.brain.think_count = 2;
+        assert_eq!(hero.effective_side(), NEUTRAL_PLAYER);
+        assert_eq!(
+            hero.run_prison_capture_handler_mapped_at(
+                Some(Tile::Prison),
+                3,
+                NEUTRAL_PLAYER,
+                &mut grid,
+                12,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.effective_side(), 3);
+        assert_eq!(grid.occupant_owner(2, 2), Some(3));
+    }
+
+    #[test]
     fn torture_message_7f_skips_a_station_with_a_busy_occupant() {
         let mut world = open_world();
         world.creatures.clear();
@@ -54484,7 +54892,7 @@ mod tests {
                 side,
                 side,
                 &[aim],
-                &[(2, 2)],
+                &[tile_centre_fixed((2, 2))],
                 Some((3, 3)),
                 &mut map_rng,
                 21,
@@ -54501,7 +54909,7 @@ mod tests {
                 side,
                 side,
                 &[aim],
-                &[(2, 2)],
+                &[tile_centre_fixed((2, 2))],
                 None,
                 &mut map_rng,
                 22,
@@ -54516,7 +54924,7 @@ mod tests {
         assert_eq!(
             actor.run_torture_victim_handler_at(
                 true,
-                Some((2, 2)),
+                Some(tile_centre_fixed((2, 2))),
                 30,
             ),
             Some(true)
@@ -54535,7 +54943,10 @@ mod tests {
         actor.brain.room_saved = (2, 2);
         actor.action_id = 0x23;
         assert_eq!(
-            actor.run_torture_retry_handler_at(Some((2, 2)), 32),
+            actor.run_torture_retry_handler_at(
+                Some(tile_centre_fixed((2, 2))),
+                32,
+            ),
             Some(true)
         );
         assert_eq!(actor.action_id, 0x23);

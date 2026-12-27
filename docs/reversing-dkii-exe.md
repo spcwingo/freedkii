@@ -7266,8 +7266,9 @@ creature's side and the Combat Pit test ignoring ownership.
   each object whose `+0x3b8` matches the tile's low 12-bit object id,
   converts its position to the containing tile and scans the owner's
   creature list (`owner+6`, following `+0x10`) for a creature in message
-  `0x7e` at exactly the object's cell. It records each matching object's
-  cell point at `brain+0x119`/`+0x11d`; a cell with no such victim is
+  `0x7e` whose fixed target `+0x366`/`+0x36a` equals the object cell's
+  centre `(cell<<12)+0x800`. It records each object's cell point at
+  `brain+0x119`/`+0x11d`; a cell with no such victim is
   posted as `0x7d` radius `0x20`, aimed either by LCG angle through the
   sin/cos tables and `0x44cc60` on an indoor cell, or by direction
   `0x44cd80` plus the stride tables on an outdoor one. If that post
@@ -7278,8 +7279,9 @@ creature's side and the Combat Pit test ignoring ownership.
   sets bit 20 (`0x100000`) of `creature+0x3e9`, and returns 1, else 0.
 - `7d` (`0x455b60`): takes the point at `brain+0x119`/`+0x11d`, requires
   level vtable `+0x200` to accept it, gets its tile (`+0x1d4`) and
-  walks that tile's thing chain. A class-1 creature already in message
-  `0x85` or state kind `0xf` is turned toward with `0x4a96b0`; while
+  walks that tile's thing chain. A class-0 thing (`thing+0x12 == 0`) in
+  message `0x85` or state kind `0xf` is turned toward its fixed point
+  `thing+0x1a`/`+0x1e` with `0x4a96b0`; while
   still turning it returns 1. Once aligned it cancels an active job,
   posts message 1 and `0x7e`, and if the `0x7e` post is accepted starts
   job `0x3f` argument 4 through `0x48e700` and returns 1 if that start
@@ -7287,8 +7289,8 @@ creature's side and the Combat Pit test ignoring ownership.
 - `7e` (`0x455ce0`): after think count 1, if the creature moved from
   `brain+0xb1`/`+0xb5` and a job is active, cancels it; updates those
   two saved position words. Scans the tile at `brain+0x119`/`+0x11d` for
-  a class-1 creature in message `0x85` or state kind `0xf`; if found it
-  turns toward it with `0x4a96b0` and records a hit. With a hit and an
+  a class-0 thing in message `0x85` or state kind `0xf`; if found it
+  turns toward its fixed point with `0x4a96b0` and records a hit. With an
   active job it returns 1; otherwise it posts message 1 and `0x7d` and
   returns whether the `0x7d` post succeeded.
   The port runs `7a`..`7e` from both passes. `7a` rebuilds the connected
@@ -7296,21 +7298,25 @@ creature's side and the Combat Pit test ignoring ownership.
   centre tile as the stored target and turn point, and tracks the two
   setup steps in `World.prison_room_flags` keyed by that centre; the
   first aligned pass sets the missing flags and the next posts `1` and
-  `0x57`. `7b` returns 1 at think count at most 1, requires Prison and
-  posts `0x72`; its neutral-player vtable call is documented but not
-  modelled. `7c` walks the connected Torture Chamber's objects, records
-  each object cell in `MessageBrain::room_point`, posts `0x7d` aimed at
-  the cell centre offset by the indoor map-LCG trig angle (`0x999`
-  radius) or the outdoor `44cd80` quarter-tile stride, or falls back
-  through the `4da4f0` capacity gate (`2*space + used <= capacity`) to
-  the exact `4e6d60` selector and sets `MessageBrain::torture_station_flag`
-  (the `+0x3e9` bit 20). Victim matching still uses each `0x7e` ally's
-  cell rather than the owner-list `+0x366`/`+0x36a` target point. `7d`
-  turns toward a
-  victim in message `0x85` or active kind `0xf` at `room_point`, then
-  posts `1`/`0x7e` and starts job `0x3f` argument 4 on acceptance. `7e`
-  notices movement after think count 1, turns toward such a victim,
-  keeps an active job while hit, and otherwise posts `1`/`0x7d`.
+  `0x57`. `7b` returns 1 at think count at most 1, requires Prison,
+  changes a neutral actor to the tile owner via `set_owner_mapped`
+  (`0x49d660`), and posts `0x72`. `7c` walks the connected Torture
+  Chamber's objects in reverse spawn chain order, records each object
+  cell in `MessageBrain::room_point`, skips objects whose cell-centre
+  fixed point matches an owner-list `0x7e` actor's target point, and
+  posts `0x7d` aimed at the cell centre offset by the indoor map-LCG
+  trig angle (`0x999` radius) or the outdoor `44cd80` quarter-tile
+  stride, or falls back through the `4da4f0` capacity gate
+  (`2*space + used <= capacity`) to the exact `4e6d60` selector and sets
+  `MessageBrain::torture_station_flag` (the `+0x3e9` bit 20). `7d` scans
+  class-0 tile things at `room_point` for message `0x85` or active kind
+  `0xf`, turns toward the selected fixed target point, then posts
+  `1`/`0x7e` and starts job `0x3f` argument 4 on acceptance. `7e` notices
+  movement after think count 1, turns toward such a tile thing, keeps an
+  active job while hit, and otherwise posts `1`/`0x7d`. Actor fixed
+  points follow `kind2_motion` routes or the tile centre when not
+  moving, and the class-0 chain order comes from reversing the actor
+  snapshot because the port has no persistent tile-chain link history.
 - `83` (`0x4566a0`): returns 1 while think count is below
   `[0x6dd618] >> 1`. Otherwise it scans its own tile chain for another
   class-1 creature owned by an ally (`0x4b5900`) in state kind `0xf`
@@ -7380,13 +7386,17 @@ indoor aim, the `44cd80` quarter-tile stride outdoors, the `4da4f0`
 capacity gate, and the exact `4e6d60` fallback; `7c`, `80` and `85`
 scope stations to the tile's connected room.
 
-The next Torture gaps are ordering and chain details: port room objects
-are row-major rather than the engine's room object chain, so station
-ties on equal distance still use port order; `7c` victim matching uses
-the ally cell instead of the owner creature list's `+0x366`/`+0x36a`
-target point; `7b`'s neutral-player vtable call and `7d`/`7e`'s exact
-tile thing-chain scan remain unmodelled; and state-15 enter/think still
-stand in for reveal and relationship-matrix work.
+The Torture object chain now follows the engine's head insertion
+(`0x4db390`/`0x4daf10`), so `torture_room_objects` reverses the spawn
+order and equal-distance station ties use chain head order. `7b`
+models the neutral-player owner change, `7c` compares owner-list
+`0x7e` target fixed points with object cell centres, and `7d`/`7e` scan
+the class-0 tile chain and turn toward fixed points. Residual Torture
+gaps: non-Torture `room_objects_for` remains spawn order; actor fixed
+points track only `kind2_motion`, falling back to tile centres; the
+class-0 tile chain is a reversed actor snapshot rather than persistent
+link history; and state-15 enter/think still stand in for reveal and
+relationship-matrix work.
 
 **`95`, `97`..`9b`.** `97` is the Casino check above. `95` (`0x44f750`)
 cancels an active job on think count 1 and then tests
@@ -9077,7 +9087,8 @@ calls.
     The first unblocked station on the actor tile returns at once; else the
     nearest strict shifted squared distance wins, keeping the first on a
     tie. The port narrows stations to the connected room, scans them in
-    row-major order and applies this selector before the same-tile and
+    reverse spawn chain order and applies this selector before the
+    same-tile and
     distance gates. The owner write, `0x80` post, event 8 and both `0x44cc60`
     tails run on creatures and heroes. On a `0x44cd80` hit it sets the
     facing, `brain+0x101` and `brain+0xab`; otherwise it keeps the station
